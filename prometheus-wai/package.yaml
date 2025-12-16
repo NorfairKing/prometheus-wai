@@ -1,5 +1,5 @@
 name: prometheus-wai
-version: 0.0.0.1
+version: 0.1.0.0
 github: "NorfairKing/prometheus-wai"
 license: MIT
 author: "Tom Sydney Kerckhove"
@@ -15,7 +15,6 @@ extra-source-files:
 
 library:
   source-dirs: src
-  build-tools: autoexporter
   dependencies:
     - bytestring
     - containers

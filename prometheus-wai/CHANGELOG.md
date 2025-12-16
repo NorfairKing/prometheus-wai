@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0.0] - 2025-07-14
+
+### Changed
+
+* Changed the metricsEndpointMiddleware API to support more bells and whistles
+  without breaking the API in the future.
+
 ## [0.0.0.1] - 2025-07-14
 
 ### Added

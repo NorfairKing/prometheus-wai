@@ -6,9 +6,10 @@ module System.Metrics.Prometheus.Wai.Middleware
   ( registerWaiMetrics,
     WaiMetrics (..),
     instrumentWaiMiddleware,
+    combineRegistrySample,
+    MetricsEndpoint (..),
+    defaultMetricsEndpoint,
     metricsEndpointMiddleware,
-    metricsEndpointAtMiddleware,
-    metricsEndpointAtMiddlewareWithHook,
   )
 where
 
@@ -32,6 +33,7 @@ import qualified System.Metrics.Prometheus.Metric.Histogram as Histogram (observ
 import qualified System.Metrics.Prometheus.Metric.Histogram as Prometheus (Histogram)
 import qualified System.Metrics.Prometheus.MetricId as Labels
 import qualified System.Metrics.Prometheus.MetricId as Prometheus (Labels (..))
+import qualified System.Metrics.Prometheus.Registry as Prometheus (RegistrySample (..))
 
 data WaiMetrics = WaiMetrics
   { waiMetricsStatusCode :: !(Map Int Prometheus.Counter),
@@ -101,31 +103,42 @@ instrumentWaiMiddleware WaiMetrics {..} application request sendResponse =
             sendResponse response
         else application request sendResponse
 
--- | Add a metrics endpoint using the given registry.
-metricsEndpointMiddleware :: Registry -> Wai.Middleware
-metricsEndpointMiddleware = metricsEndpointAtMiddleware "/metrics"
+combineRegistrySample :: Prometheus.RegistrySample -> Prometheus.RegistrySample -> Prometheus.RegistrySample
+combineRegistrySample (Prometheus.RegistrySample a) (Prometheus.RegistrySample b) =
+  Prometheus.RegistrySample (M.union a b)
 
--- | Add a metrics endpoint at a given path using the given registry.
-metricsEndpointAtMiddleware :: ByteString -> Registry -> Wai.Middleware
-metricsEndpointAtMiddleware =
-  metricsEndpointAtMiddlewareWithHook (pure ())
+data MetricsEndpoint = MetricsEndpoint
+  { -- | Path to serve metrics on, e.g. @"/metrics"@
+    metricsEndpointPath :: ByteString,
+    -- | Registry to sample from
+    metricsEndpointRegistry :: Registry,
+    -- | Extra samples to be collected 'at the last second', to be combined
+    -- with the main registry samples
+    metricsEndpointLastSecond :: Maybe (IO Prometheus.RegistrySample)
+  }
 
--- | Add a metrics endpoint at a given path and last-minute hook using the given registry.
---
--- This lets you set metrics that are evaluated when the /metrics endpoint is hit.
-metricsEndpointAtMiddlewareWithHook ::
-  IO () ->
-  ByteString ->
-  Registry ->
-  Wai.Middleware
-metricsEndpointAtMiddlewareWithHook lastMinuteHook path registry application request sendResponse =
-  if Request.rawPathInfo request == path
+defaultMetricsEndpoint :: Registry -> MetricsEndpoint
+defaultMetricsEndpoint registry =
+  MetricsEndpoint
+    { metricsEndpointPath = "/metrics",
+      metricsEndpointRegistry = registry,
+      metricsEndpointLastSecond = Nothing
+    }
+
+metricsEndpointMiddleware :: MetricsEndpoint -> Wai.Middleware
+metricsEndpointMiddleware MetricsEndpoint {..} application request sendResponse =
+  if Request.rawPathInfo request == metricsEndpointPath
     then do
-      lastMinuteHook
-      s <- Registry.sample registry
+      let sampleRegistry = Registry.sample metricsEndpointRegistry
+      finalSamples <- case metricsEndpointLastSecond of
+        Nothing -> sampleRegistry
+        Just lastSecondSample ->
+          combineRegistrySample
+            <$> sampleRegistry
+            <*> lastSecondSample
       sendResponse
         $ Wai.responseBuilder
           HTTP.ok200
           [(HTTP.hContentType, "text/plain; version=0.0.4; charset=utf-8")]
-        $ Prometheus.encodeMetrics s
+        $ Prometheus.encodeMetrics finalSamples
     else application request sendResponse
