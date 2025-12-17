@@ -2,6 +2,10 @@
 
 ## [0.2.0.0] - 2025-12-17
 
+### Added
+
+* Support for sample caching in the metrics endpoint middleware
+
 ### Changed
 
 * Simplify the metrics endpoint API even further

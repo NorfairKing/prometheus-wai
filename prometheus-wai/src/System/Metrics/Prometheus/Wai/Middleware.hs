@@ -10,15 +10,19 @@ module System.Metrics.Prometheus.Wai.Middleware
     MetricsEndpoint (..),
     defaultMetricsEndpoint,
     withLastSecondSamples,
+    setSampleCache,
     metricsEndpointMiddleware,
   )
 where
 
-import Control.Monad (forM)
+import Control.Concurrent.MVar
+import Control.Monad
+import Control.Monad.IO.Class
 import Data.ByteString (ByteString)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
+import Data.Word
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified Network.HTTP.Types as HTTP
 import Network.Wai as Wai (Middleware)
@@ -114,7 +118,14 @@ data MetricsEndpoint = MetricsEndpoint
     -- | Samples to collect.
     --
     -- Typically obtained via 'Registry.sample' but you can add others that you collect at the last second.
-    metricsEndpointSample :: IO Prometheus.RegistrySample
+    metricsEndpointSample :: IO Prometheus.RegistrySample,
+    -- | Cache duration in nanoseconds for the metrics samples.
+    --
+    -- You can set this to use multiple prometheus fetchers for redundancy
+    -- without resampling every time.
+    --
+    -- Nothing means no caching
+    metricsEndpointCacheDurationNanos :: Maybe Word64
   }
 
 -- | Create a default 'MetricsEndpoint' serving at @"/metrics"@ with samples
@@ -123,7 +134,8 @@ defaultMetricsEndpoint :: Registry -> MetricsEndpoint
 defaultMetricsEndpoint registry =
   MetricsEndpoint
     { metricsEndpointPath = "/metrics",
-      metricsEndpointSample = Registry.sample registry
+      metricsEndpointSample = Registry.sample registry,
+      metricsEndpointCacheDurationNanos = Nothing
     }
 
 -- | Combine the given last second samples with the existing samples of the
@@ -137,14 +149,39 @@ withLastSecondSamples lastSecondSamples endpoint =
           <*> lastSecondSamples
     }
 
-metricsEndpointMiddleware :: MetricsEndpoint -> Wai.Middleware
-metricsEndpointMiddleware MetricsEndpoint {..} application request sendResponse =
-  if Request.rawPathInfo request == metricsEndpointPath
-    then do
-      samples <- metricsEndpointSample
-      sendResponse
-        $ Wai.responseBuilder
-          HTTP.ok200
-          [(HTTP.hContentType, "text/plain; version=0.0.4; charset=utf-8")]
-        $ Prometheus.encodeMetrics samples
-    else application request sendResponse
+setSampleCache :: Word64 -> MetricsEndpoint -> MetricsEndpoint
+setSampleCache cacheDurationNanos endpoint = endpoint {metricsEndpointCacheDurationNanos = Just cacheDurationNanos}
+
+metricsEndpointMiddleware :: (MonadIO m) => MetricsEndpoint -> m Wai.Middleware
+metricsEndpointMiddleware MetricsEndpoint {..} =
+  -- This function is almost always called in something like LoggingT IO, so we
+  -- might as well lift already.
+  liftIO $ do
+    mCache <- forM metricsEndpointCacheDurationNanos $ \cacheDurationNanos -> do
+      begin <- getMonotonicTimeNSec
+      firstSample <- metricsEndpointSample
+      var <- newMVar (begin, firstSample)
+      pure (cacheDurationNanos, var)
+
+    let sampleWithCache :: IO Prometheus.RegistrySample
+        sampleWithCache = case mCache of
+          Nothing -> metricsEndpointSample
+          Just (cacheDurationNanos, var) -> do
+            modifyMVar var $ \lastTup@(lastSampleTime, lastSample) -> do
+              now <- getMonotonicTimeNSec
+              if now - lastSampleTime < cacheDurationNanos
+                then pure (lastTup, lastSample)
+                else do
+                  newSample <- metricsEndpointSample
+                  let combinedSample = combineRegistrySample lastSample newSample
+                  let newTup = (now, combinedSample)
+                  pure (newTup, combinedSample)
+
+    pure $ \application request sendResponse ->
+      if Request.rawPathInfo request == metricsEndpointPath
+        then do
+          samples <- sampleWithCache
+          sendResponse $
+            Wai.responseBuilder HTTP.ok200 [(HTTP.hContentType, "text/plain; version=0.0.4; charset=utf-8")] $
+              Prometheus.encodeMetrics samples
+        else application request sendResponse
