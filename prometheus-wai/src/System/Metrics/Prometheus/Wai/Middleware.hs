@@ -9,6 +9,7 @@ module System.Metrics.Prometheus.Wai.Middleware
     combineRegistrySample,
     MetricsEndpoint (..),
     defaultMetricsEndpoint,
+    withLastSecondSamples,
     metricsEndpointMiddleware,
   )
 where
@@ -110,35 +111,40 @@ combineRegistrySample (Prometheus.RegistrySample a) (Prometheus.RegistrySample b
 data MetricsEndpoint = MetricsEndpoint
   { -- | Path to serve metrics on, e.g. @"/metrics"@
     metricsEndpointPath :: ByteString,
-    -- | Registry to sample from
-    metricsEndpointRegistry :: Registry,
-    -- | Extra samples to be collected 'at the last second', to be combined
-    -- with the main registry samples
-    metricsEndpointLastSecond :: Maybe (IO Prometheus.RegistrySample)
+    -- | Samples to collect.
+    --
+    -- Typically obtained via 'Registry.sample' but you can add others that you collect at the last second.
+    metricsEndpointSample :: IO Prometheus.RegistrySample
   }
 
+-- | Create a default 'MetricsEndpoint' serving at @"/metrics"@ with samples
+-- from the given registry.
 defaultMetricsEndpoint :: Registry -> MetricsEndpoint
 defaultMetricsEndpoint registry =
   MetricsEndpoint
     { metricsEndpointPath = "/metrics",
-      metricsEndpointRegistry = registry,
-      metricsEndpointLastSecond = Nothing
+      metricsEndpointSample = Registry.sample registry
+    }
+
+-- | Combine the given last second samples with the existing samples of the
+-- endpoint.
+withLastSecondSamples :: IO Prometheus.RegistrySample -> MetricsEndpoint -> MetricsEndpoint
+withLastSecondSamples lastSecondSamples endpoint =
+  endpoint
+    { metricsEndpointSample =
+        combineRegistrySample
+          <$> metricsEndpointSample endpoint
+          <*> lastSecondSamples
     }
 
 metricsEndpointMiddleware :: MetricsEndpoint -> Wai.Middleware
 metricsEndpointMiddleware MetricsEndpoint {..} application request sendResponse =
   if Request.rawPathInfo request == metricsEndpointPath
     then do
-      let sampleRegistry = Registry.sample metricsEndpointRegistry
-      finalSamples <- case metricsEndpointLastSecond of
-        Nothing -> sampleRegistry
-        Just lastSecondSample ->
-          combineRegistrySample
-            <$> sampleRegistry
-            <*> lastSecondSample
+      samples <- metricsEndpointSample
       sendResponse
         $ Wai.responseBuilder
           HTTP.ok200
           [(HTTP.hContentType, "text/plain; version=0.0.4; charset=utf-8")]
-        $ Prometheus.encodeMetrics finalSamples
+        $ Prometheus.encodeMetrics samples
     else application request sendResponse
