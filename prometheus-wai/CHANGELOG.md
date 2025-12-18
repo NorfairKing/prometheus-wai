@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0.1] - 2025-12-18
+
+### Changed
+
+* Fixed that the caching mechanism was completely broken: it would never
+  refresh the samples, ever.
+
 ## [0.2.0.0] - 2025-12-17
 
 ### Added
