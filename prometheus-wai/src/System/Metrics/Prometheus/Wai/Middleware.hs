@@ -6,6 +6,7 @@ module System.Metrics.Prometheus.Wai.Middleware
   ( registerWaiMetrics,
     WaiMetrics (..),
     instrumentWaiMiddleware,
+    instrumentWaiMiddlewareWith,
     combineRegistrySample,
     MetricsEndpoint (..),
     defaultMetricsEndpoint,
@@ -81,7 +82,13 @@ registerWaiMetrics labels registry = do
 
 -- | Record the given Wai metrics in a middleware.
 instrumentWaiMiddleware :: WaiMetrics -> Wai.Middleware
-instrumentWaiMiddleware WaiMetrics {..} application request sendResponse =
+instrumentWaiMiddleware = instrumentWaiMiddlewareWith (const True)
+
+-- | Like 'instrumentWaiMiddleware' but only instruments requests for which the
+-- predicate returns 'True'. Requests that return 'False' are passed through
+-- without recording any metrics.
+instrumentWaiMiddlewareWith :: (Wai.Request -> Bool) -> WaiMetrics -> Wai.Middleware
+instrumentWaiMiddlewareWith shouldRecord WaiMetrics {..} application request sendResponse =
   let isWebSocketsReq =
         lookup "upgrade" (Wai.requestHeaders request) == Just "websocket"
       shouldInstrument =
@@ -91,6 +98,7 @@ instrumentWaiMiddleware WaiMetrics {..} application request sendResponse =
         -- Moreover, the 'latency' will be 'how long the connection was open'
         -- which is also useless.
         not isWebSocketsReq
+          && shouldRecord request
    in if shouldInstrument
         then do
           begin <- getMonotonicTimeNSec
