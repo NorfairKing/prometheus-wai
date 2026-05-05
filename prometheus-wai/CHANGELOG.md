@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0.2] - 2026-05-05
+
+### Changed
+
+* The first metrics sample is now collected lazily on the first request rather
+  than eagerly at startup when caching is enabled.
+
 ## [0.2.0.1] - 2025-12-18
 
 ### Changed

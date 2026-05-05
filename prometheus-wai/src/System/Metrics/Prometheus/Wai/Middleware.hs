@@ -166,9 +166,9 @@ metricsEndpointMiddleware MetricsEndpoint {..} =
   -- might as well lift already.
   liftIO $ do
     mCache <- forM metricsEndpointCacheDurationNanos $ \cacheDurationNanos -> do
-      begin <- getMonotonicTimeNSec
-      firstSample <- metricsEndpointSample
-      var <- newMVar (begin, firstSample)
+      -- Use timestamp 0 so the cache is expired on first use, collecting the
+      -- first sample lazily on the first request rather than at startup.
+      var <- newMVar (0, Prometheus.RegistrySample M.empty)
       pure (cacheDurationNanos, var)
 
     let sampleWithCache :: IO Prometheus.RegistrySample
